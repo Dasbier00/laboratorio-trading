@@ -1,5 +1,4 @@
 from datetime import date, datetime, time as dt_time, timezone
-import altair as alt
 import numpy as np
 import pandas as pd
 import requests
@@ -35,7 +34,7 @@ def fetch_crypto_cvd(symbol: str, start_date: date) -> pd.DataFrame:
 
     rows = []
     cur_ms = start_ms
-    for _ in range(10):  # Hasta ~10,000 horas (~1 año)
+    for _ in range(10):
         r = requests.get(
             BINANCE_URL,
             params={"symbol": symbol, "interval": "1h", "startTime": cur_ms, "limit": 1000},
@@ -56,11 +55,11 @@ def fetch_crypto_cvd(symbol: str, start_date: date) -> pd.DataFrame:
 
     records = []
     for k in rows:
-        quote_vol = float(k[7])        # Volumen total USD
-        taker_buy = float(k[10])       # Compras agresivas USD
+        quote_vol = float(k[7])
+        taker_buy = float(k[10])
         net_delta = (2.0 * taker_buy) - quote_vol
         records.append({
-            "Fecha": pd.to_datetime(int(k[0]), unit="ms", utc=True),
+            "Fecha": pd.to_datetime(int(k[0]), unit="ms", utc=True).tz_localize(None),
             "Precio": float(k[4]),
             "Delta_USD": net_delta,
         })
@@ -84,7 +83,6 @@ def fetch_stock_institutional_flow(tickers: list[str], insider_days: int) -> pd.
         try:
             tk = yf.Ticker(sym)
 
-            # 1. Chaikin Money Flow (20 días)
             hist = tk.history(period="3mo", interval="1d", auto_adjust=True)
             if hist is not None and len(hist) >= 20:
                 hl = (hist["High"] - hist["Low"]).replace(0, np.nan)
@@ -95,7 +93,6 @@ def fetch_stock_institutional_flow(tickers: list[str], insider_days: int) -> pd.
                 if pd.notna(cmf_series.iloc[-1]):
                     cmf_val = float(cmf_series.iloc[-1])
 
-            # 2. Balance acumulado de Insiders (Form 4)
             ins = tk.insider_transactions
             if ins is not None and not ins.empty and "Start Date" in ins.columns:
                 df_i = ins.copy()
@@ -139,146 +136,98 @@ def fetch_stock_institutional_flow(tickers: list[str], insider_days: int) -> pd.
 
 
 def render_whales_tab() -> None:
-    st.subheader("🐋 Flujo Acumulado de Capital (Cripto CVD + Institucional Acciones)")
+    try:
+        st.title("🐋 Flujo Acumulado de Capital")
+        st.caption("Cripto CVD histórico (Binance 1H) + Flujo Institucional y Form 4 en Acciones.")
 
-    # ==================== BLOQUE 1: CRIPTO CVD ====================
-    col_d, col_btn = st.columns([2, 1])
-    with col_d:
-        start_date = st.date_input(
-            "Fecha de inicio del acumulado (Cripto CVD)",
-            value=date(2026, 12, 12),
-            max_value=date.today(),
-        )
-    with col_btn:
-        st.write("")
-        st.write("")
-        if st.button("🔄 Actualizar datos", use_container_width=True):
-            st.cache_data.clear()
-            st.rerun()
-
-    dfs = {}
-    with st.spinner("Descargando flujo histórico (CVD) desde Binance..."):
-        for sym in CRYPTO_SYMBOLS:
-            try:
-                df_sym = fetch_crypto_cvd(sym, start_date)
-                if not df_sym.empty:
-                    dfs[sym] = df_sym
-            except Exception as e:
-                st.warning(f"No se pudo cargar {sym}: {e}")
-
-    if dfs:
-        # Métricas principales
-        m_cols = st.columns(len(dfs))
-        for idx, (sym, df_s) in enumerate(dfs.items()):
-            tot_cvd = float(df_s["CVD_USD"].iloc[-1])
-            cvd_24h = float(df_s["Delta_USD"].tail(24).sum())
-            with m_cols[idx]:
-                st.metric(
-                    label=f"{sym} (Desde {start_date.strftime('%d-%b')})",
-                    value=_fmt_usd(tot_cvd),
-                    delta=f"{_fmt_usd(cvd_24h)} (24h)",
-                )
-
-        # Gráfica comparativa de las 3 monedas
-        combined = pd.concat(dfs.values(), ignore_index=True)
-        st.markdown("#### 📈 Comparativa de Flujo Neto Acumulado (Millones de USD)")
-        base_chart = (
-            alt.Chart(combined)
-            .mark_line(strokeWidth=2.2)
-            .encode(
-                x=alt.X("Fecha:T", title="Fecha (UTC)"),
-                y=alt.Y("CVD_M:Q", title="CVD Acumulado ($M USD)"),
-                color=alt.Color("Activo:N", title="Activo"),
-                tooltip=[
-                    alt.Tooltip("Fecha:T", format="%Y-%m-%d %H:%M"),
-                    "Activo:N",
-                    alt.Tooltip("CVD_M:Q", title="CVD ($M)", format="+.2f"),
-                    alt.Tooltip("Precio:Q", title="Precio ($)", format=",.2f"),
-                ],
+        # ==================== BLOQUE 1: CRIPTO CVD ====================
+        col_d, col_btn = st.columns([2, 1])
+        with col_d:
+            default_start = min(date(2026, 12, 12), date.today())
+            start_date = st.date_input(
+                "Fecha de inicio del acumulado (Cripto CVD)",
+                value=default_start,
+                max_value=date.today(),
             )
-            .properties(height=340)
-            .interactive()
+        with col_btn:
+            st.write("")
+            st.write("")
+            if st.button("🔄 Actualizar datos", use_container_width=True):
+                st.cache_data.clear()
+                st.rerun()
+
+        dfs = {}
+        with st.spinner("Descargando flujo histórico (CVD) desde Binance..."):
+            for sym in CRYPTO_SYMBOLS:
+                try:
+                    df_sym = fetch_crypto_cvd(sym, start_date)
+                    if not df_sym.empty:
+                        dfs[sym] = df_sym
+                except Exception as e:
+                    st.warning(f"No se pudo cargar {sym}: {e}")
+
+        if dfs:
+            m_cols = st.columns(len(dfs))
+            for idx, (sym, df_s) in enumerate(dfs.items()):
+                tot_cvd = float(df_s["CVD_USD"].iloc[-1])
+                cvd_24h = float(df_s["Delta_USD"].tail(24).sum())
+                with m_cols[idx]:
+                    st.metric(
+                        label=f"{sym} (Desde {start_date.strftime('%d-%b')})",
+                        value=_fmt_usd(tot_cvd),
+                        delta=f"{_fmt_usd(cvd_24h)} (24h)",
+                    )
+
+            combined = pd.concat(dfs.values(), ignore_index=True)
+            pivot_cvd = combined.pivot(index="Fecha", columns="Activo", values="CVD_M").ffill()
+
+            st.markdown("#### 📈 Comparativa de Flujo Neto Acumulado ($ Millones USD)")
+            st.line_chart(pivot_cvd, height=340)
+
+            st.markdown("#### 🔍 Detalle Individual: Precio vs. Flujo Neto (CVD)")
+            selected_coin = st.selectbox("Selecciona activo para revisar divergencias:", list(dfs.keys()))
+            df_sel = dfs[selected_coin].set_index("Fecha")
+
+            c_left, c_right = st.columns(2)
+            with c_left:
+                st.caption(f"Precio {selected_coin} (USD)")
+                st.line_chart(df_sel[["Precio"]], height=260)
+            with c_right:
+                st.caption(f"CVD Acumulado {selected_coin} ($M USD)")
+                st.area_chart(df_sel[["CVD_M"]], height=260)
+        else:
+            st.info("No se recibieron datos de Binance para la fecha seleccionada.")
+
+        st.divider()
+
+        # ==================== BLOQUE 2: ACCIONES ====================
+        st.markdown("### 🏛️ Acciones: Flujo Institucional (CMF 20d) y Balance de Insiders (Form 4)")
+        insider_days = st.radio(
+            "Ventana acumulada de Insiders (Form 4):",
+            options=[30, 60, 90],
+            index=0,
+            horizontal=True,
         )
-        zero_line = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(strokeDash=[4, 4], color="gray").encode(y="y:Q")
-        st.altair_chart(base_chart + zero_line, use_container_width=True)
 
-        # Vista detallada: Precio vs CVD para detectar divergencias
-        st.markdown("#### 🔍 Detalle Individual: Precio vs. Flujo Neto (CVD)")
-        selected_coin = st.selectbox("Selecciona activo para revisar divergencias:", list(dfs.keys()))
-        df_sel = dfs[selected_coin]
+        if st.button("🚀 Calcular Flujo de Acciones (16 tickers)", type="primary"):
+            with st.spinner("Consultando CMF (20d) y Form 4 de tus 16 acciones..."):
+                df_stocks = fetch_stock_institutional_flow(STOCK_WATCHLIST, insider_days)
 
-        c_price = (
-            alt.Chart(df_sel)
-            .mark_line(color="#4C9AFF", strokeWidth=2)
-            .encode(
-                x=alt.X("Fecha:T", title=""),
-                y=alt.Y("Precio:Q", title="Precio (USD)", scale=alt.Scale(zero=False)),
-                tooltip=[
-                    alt.Tooltip("Fecha:T", format="%Y-%m-%d %H:%M"),
-                    alt.Tooltip("Precio:Q", format=",.2f"),
-                ],
+            st.dataframe(
+                df_stocks,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Insiders Compras ($)": st.column_config.NumberColumn(format="$%d"),
+                    "Insiders Ventas ($)": st.column_config.NumberColumn(format="$%d"),
+                    "Insiders Neto ($)": st.column_config.NumberColumn(format="$%d"),
+                },
             )
-            .properties(height=210)
-            .interactive()
-        )
-        c_cvd = (
-            alt.Chart(df_sel)
-            .mark_area(opacity=0.35, line={"color": "#00C896"}, color="#00C896")
-            .encode(
-                x=alt.X("Fecha:T", title="Fecha (UTC)"),
-                y=alt.Y("CVD_M:Q", title="CVD ($M USD)"),
-                tooltip=[
-                    alt.Tooltip("Fecha:T", format="%Y-%m-%d %H:%M"),
-                    alt.Tooltip("CVD_M:Q", title="CVD ($M)", format="+.2f"),
-                ],
-            )
-            .properties(height=210)
-            .interactive()
-        )
-        st.altair_chart(alt.vconcat(c_price, c_cvd).resolve_scale(x="shared"), use_container_width=True)
 
-    st.divider()
+            df_plot = df_stocks.dropna(subset=["CMF (20d)"]).set_index("Ticker")
+            if not df_plot.empty:
+                st.markdown("#### 📊 Chaikin Money Flow (20 días) — Acumulación vs. Distribución")
+                st.bar_chart(df_plot[["CMF (20d)"]], height=340)
 
-    # ==================== BLOQUE 2: ACCIONES ====================
-    st.markdown("### 🏛️ Acciones: Flujo Institucional (CMF 20d) y Balance de Insiders (Form 4)")
-    insider_days = st.radio(
-        "Ventana acumulada de Insiders (Form 4):",
-        options=[30, 60, 90],
-        index=0,
-        horizontal=True,
-    )
-
-    if st.button("🚀 Calcular Flujo de Acciones (16 tickers)"):
-        with st.spinner("Consultando CMF (20d) y Form 4 de tus 16 acciones..."):
-            df_stocks = fetch_stock_institutional_flow(STOCK_WATCHLIST, insider_days)
-
-        st.dataframe(
-            df_stocks,
-            use_container_width=True,
-            hide_index=True,
-            column_config={
-                "Insiders Compras ($)": st.column_config.NumberColumn(format="$%d"),
-                "Insiders Ventas ($)": st.column_config.NumberColumn(format="$%d"),
-                "Insiders Neto ($)": st.column_config.NumberColumn(format="$%d"),
-            },
-        )
-
-        df_plot = df_stocks.dropna(subset=["CMF (20d)"])
-        if not df_plot.empty:
-            st.markdown("#### 📊 Chaikin Money Flow (20 días) — Acumulación vs. Distribución")
-            cmf_chart = (
-                alt.Chart(df_plot)
-                .mark_bar()
-                .encode(
-                    x=alt.X("CMF (20d):Q", title="CMF (Positivo = Acumulación | Negativo = Distribución)"),
-                    y=alt.Y("Ticker:N", sort="-x", title=""),
-                    color=alt.condition(
-                        alt.datum["CMF (20d)"] >= 0,
-                        alt.value("#00C896"),
-                        alt.value("#FF4B4B"),
-                    ),
-                    tooltip=["Ticker", "CMF (20d)", "Sesgo CMF"],
-                )
-                .properties(height=380)
-            )
-            st.altair_chart(cmf_chart, use_container_width=True)
+    except Exception as e:
+        st.error(f"Error cargando el módulo de Ballenas: {e}")
